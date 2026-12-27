@@ -17,6 +17,7 @@ const files = [
   'icons',
   'README.md',
   'README.ru.md',
+  'CHANGELOG.md',
   'LICENSE'
 ]
 
