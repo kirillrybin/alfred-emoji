@@ -1,0 +1,11 @@
+{
+  "name": "alfred-emoji",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Alfred workflow for searching emoji in Russian and English",
+  "scripts": {
+    "test": "node --test test/emoji.test.mjs",
+    "build": "node scripts/build.mjs",
+    "bench": "node scripts/bench.mjs"
+  }
+}
