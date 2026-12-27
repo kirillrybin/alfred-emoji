@@ -37,6 +37,11 @@ function getSkinTone () {
 // JXA: JavaScript for Automation Interface (`osascript -l JavaScript`)
 // Note: In JXA, console.log writes to stderr instead of stdout
 function run (argv) {
+  if (argv[0] === '--card') {
+    console.log(search.card(argv[1], skinTone))
+    return
+  }
+
   const query = argv[0]
   const found = search(query, skinTone, pasteByDefault)
   console.log(JSON.stringify(found))
@@ -134,6 +139,67 @@ const stemRussianWord = (word) => {
   return word
 }
 
+// Categories from emoji-data.json. Aliases are matched after normalizeTerm,
+// so "ё" -> "е" and case differences are handled automatically.
+const groups = {
+  'Smileys & Emotion': {
+    ru: 'Смайлы и эмоции',
+    aliases: ['смайлы', 'смайлики', 'эмоции', 'smileys', 'smiley', 'smile', 'emotions', 'emotion']
+  },
+  'People & Body': {
+    ru: 'Люди и тело',
+    aliases: ['люди', 'тело', 'people', 'person', 'body']
+  },
+  'Animals & Nature': {
+    ru: 'Животные и природа',
+    aliases: ['животные', 'природа', 'animals', 'animal', 'nature']
+  },
+  'Food & Drink': {
+    ru: 'Еда и напитки',
+    aliases: ['еда', 'еды', 'напитки', 'food', 'drink', 'drinks', 'food & drink']
+  },
+  'Travel & Places': {
+    ru: 'Путешествия и места',
+    aliases: ['путешествия', 'места', 'транспорт', 'travel', 'places', 'place']
+  },
+  Activities: {
+    ru: 'Занятия',
+    aliases: ['занятия', 'активности', 'спорт', 'activities', 'activity', 'sport']
+  },
+  Objects: {
+    ru: 'Предметы',
+    aliases: ['предметы', 'объекты', 'objects', 'object']
+  },
+  Symbols: {
+    ru: 'Символы',
+    aliases: ['символы', 'знаки', 'symbols', 'symbol', 'signs']
+  },
+  Flags: {
+    ru: 'Флаги',
+    aliases: ['флаги', 'страны', 'flags', 'flag', 'countries']
+  }
+}
+
+const groupByName = new Map()
+for (const [group, info] of Object.entries(groups)) {
+  groupByName.set(normalizeTerm(group), group)
+  groupByName.set(normalizeTerm(info.ru), group)
+  for (const alias of info.aliases) groupByName.set(normalizeTerm(alias), group)
+}
+
+const resolveGroup = (text) => groupByName.get(normalizeTerm((text || '').trim())) || null
+
+const emojisInGroup = (group) => orderedEmoji.filter(char => {
+  return emojiInfo[char] !== undefined && emojiInfo[char].group === group
+})
+
+const groupTitle = (group, lang) => {
+  return lang === 'ru' && groups[group] ? groups[group].ru : group
+}
+
+const groupCommands = new Set(['group', 'category', 'группа', 'категория'])
+const randomCommands = new Set(['random', 'рандом', 'случайный', 'случайная', 'случайное', 'случайные'])
+
 const setSkinToneModifier = (tone) => {
   skinTone = tone
   modifier = skinTone ? modifiers[skinTone] : null
@@ -206,6 +272,12 @@ const alfredItem = (emojiDetails, emojiSymbol) => {
       ctrl: {
         subtitle: `${verb} "U+${emojiDetails.codepoint}" (${emojiSymbol}) ${preposition}`,
         arg: `U+${emojiDetails.codepoint}`,
+        icon: { path: `./icons/${emojiDetails.slug}.png` }
+      },
+      // show a detailed card in Alfred's Text View
+      fn: {
+        subtitle: `${language === 'ru' ? 'Показать карточку' : 'Show card'} "${emojiSymbol}"`,
+        arg: `card:${emojiSymbol}`,
         icon: { path: `./icons/${emojiDetails.slug}.png` }
       }
     }
@@ -330,18 +402,111 @@ const matches = (terms) => {
 // :thumbs up: => ['thumbs', 'up']
 const parse = query => query.replace(/[:]/g, '').split(/\s+/).filter(Boolean)
 
+const categoryHint = () => {
+  const names = Object.keys(groups).map(group => groupTitle(group, language))
+  return {
+    valid: false,
+    title: language === 'ru' ? 'Категория не найдена' : 'Category not found',
+    subtitle: `${language === 'ru' ? 'Доступные категории' : 'Available categories'}: ${names.join(', ')}`,
+    icon: { path: './icon.png' }
+  }
+}
+
+// Picks a single random emoji from all emoji, from a category, or from the
+// regular search results for the remaining query tokens.
+const randomEmoji = (restTokens) => {
+  let candidates
+  let tokens = restTokens
+  if (tokens.length === 0) {
+    candidates = orderedEmoji
+  } else {
+    if (groupCommands.has(normalizeTerm(tokens[0]))) tokens = tokens.slice(1)
+    const group = resolveGroup(tokens.join(' '))
+    candidates = group ? emojisInGroup(group) : [...matches(parse(tokens.join(' ')))]
+  }
+  if (candidates.length === 0) return { items: [] }
+  const picked = candidates[Math.floor(Math.random() * candidates.length)]
+  return alfredItems([picked])
+}
+
+const skinToneNames = ['светлый', 'средне-светлый', 'средний', 'средне-тёмный', 'тёмный']
+
+const buildCard = (arg, tone) => {
+  const marker = 'card:'
+  let text = typeof arg === 'string' ? arg : ''
+  if (text.startsWith(marker)) text = text.slice(marker.length)
+
+  let symbol = text
+  let emojiDetails = emojiInfo[symbol]
+  if (!emojiDetails) {
+    const normalized = symbol.replace(/\uFE0F/g, '')
+    for (const char of orderedEmoji) {
+      if (char.replace(/\uFE0F/g, '') === normalized) {
+        symbol = char
+        emojiDetails = emojiInfo[char]
+        break
+      }
+    }
+  }
+  if (!emojiDetails) {
+    return `# ${text}\n\nЭмодзи не найден.`
+  }
+
+  setSkinToneModifier(tone)
+  const displayEmoji = addModifier(emojiDetails, symbol, modifier)
+  const toneNumber = Number(tone)
+  const hasTone = tone !== '' && tone !== null && tone !== undefined &&
+    !Number.isNaN(toneNumber) && toneNumber >= 0 && toneNumber < modifiers.length
+
+  const lines = [
+    `# ${displayEmoji}`,
+    '',
+    `**Название:** ${emojiDetails.ru_name || emojiDetails.name}`,
+    `**English:** ${emojiDetails.name}`,
+    `**Shortcode:** \`:${emojiDetails.slug}:\``,
+    `**Codepoint:** \`U+${emojiDetails.codepoint}\``,
+    `**HTML:** \`&#x${emojiDetails.codepoint};\``,
+    `**Категория:** ${groupTitle(emojiDetails.group, 'ru')}`,
+    `**Версия Unicode:** ${emojiDetails.unicode_version}`
+  ]
+
+  if (emojiDetails.skin_tone_support) {
+    const selected = hasTone ? ` (выбран: ${skinToneNames[toneNumber]})` : ''
+    lines.push(`**Тон кожи:** поддерживается${selected}`)
+  } else {
+    lines.push('**Тон кожи:** не поддерживается')
+  }
+
+  return lines.join('\n')
+}
+
 module.exports = function search (query, skinTone, pasteByDefault = false) {
   setLanguage(query, pasteByDefault)
 
   setSkinToneModifier(skinTone)
 
-  if (!query || !query.trim()) return all()
+  const rawQuery = (query || '').trim()
+  if (!rawQuery) return all()
+
+  const tokens = rawQuery.split(/\s+/).filter(Boolean)
+  const firstWord = normalizeTerm(tokens[0])
+
+  if (randomCommands.has(firstWord)) {
+    return randomEmoji(tokens.slice(1))
+  }
+
+  if (groupCommands.has(firstWord)) {
+    const group = resolveGroup(tokens.slice(1).join(' '))
+    if (!group) return { items: [categoryHint()] }
+    return alfredItems(emojisInGroup(group))
+  }
 
   const terms = parse(query)
 
   return alfredItems(matches(terms))
 }
 
+module.exports.card = buildCard
 module.exports.internals = {
   alfredItem
 }
